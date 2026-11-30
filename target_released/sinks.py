@@ -7,7 +7,7 @@ from urllib.parse import parse_qs, urlparse
 
 from hotglue_singer_sdk.exceptions import FatalAPIError
 
-from target_released.client import ReLeasedRecordSink
+from target_released.client import CodeKeyedSink, ReLeasedRecordSink
 
 # SDK relation_fields: ETL sets ContactId / InvoiceId / TaxTypeId to externalIds.
 _CONTACT_RELATION = [{"field": "ContactId", "objectName": "Contacts"}]
@@ -15,41 +15,11 @@ _INVOICE_RELATION = [{"field": "InvoiceId", "objectName": "Invoices"}]
 _TAX_TYPE_RELATION = [{"field": "TaxTypeId", "objectName": "TaxTypes"}]
 
 
-def _load_ids_by_code(sink: ReLeasedRecordSink, endpoint: str) -> dict[str, str]:
-    """Page GET endpoint for this Company into a case-insensitive Code→Id map."""
-    by_code: dict[str, str] = {}
-    params: dict[str, str] = sink._company_params()
-
-    while True:
-        response = sink.request_api("GET", endpoint=endpoint, params=dict(params))
-        body = response.json()
-        for row in body.get("Data") or []:
-            code = row.get("Code")
-            row_id = row.get("Id")
-            if code and row_id:
-                by_code[str(code).casefold()] = row_id
-
-        next_url = (body.get("MetaData") or {}).get("NextPageUrl")
-        if not next_url:
-            break
-        query = parse_qs(urlparse(next_url).query)
-        from_id = (query.get("fromId") or [None])[0]
-        if not from_id:
-            break
-        params = {**sink._company_params(), "fromId": from_id}
-
-    return by_code
-
-
-class TaxTypesSink(ReLeasedRecordSink):
+class TaxTypesSink(CodeKeyedSink):
     """TaxTypes sink — POST /TaxTypes (create-only; skip existing Code)."""
 
     name = "TaxTypes"
     endpoint = "/TaxTypes"
-
-    def __init__(self, *args: Any, **kwargs: Any) -> None:
-        super().__init__(*args, **kwargs)
-        self._by_code: dict[str, str] | None = None
 
     def preprocess_record(self, record: dict, context: dict) -> dict:
         """Map SDK id → Id; company is query-scoped (not in body)."""
@@ -65,7 +35,7 @@ class TaxTypesSink(ReLeasedRecordSink):
             )
             return record["Id"], True, {"existing": True}
 
-        existing_id = self._id_for_code(record.get("Code"))
+        existing_id = self._existing_id_for_code(record.get("Code"))
         if existing_id:
             self.logger.info(
                 "Skipping tax type already in company Id=%s Code=%s",
@@ -84,35 +54,18 @@ class TaxTypesSink(ReLeasedRecordSink):
             "CanApplyToLiabilities": record.get("CanApplyToLiabilities", True),
             "CanApplyToRevenue": record.get("CanApplyToRevenue", True),
         }
-        response = self.request_api(
-            "POST",
-            endpoint=self.endpoint,
-            params=self._company_params(),
-            request_data=payload,
-        )
-        record_id = response.json()["Data"]["Id"]
-        if self._by_code is not None and record.get("Code"):
-            self._by_code[str(record["Code"]).casefold()] = record_id
-        return record_id, True, {}
-
-    def _id_for_code(self, code: str | None) -> str | None:
-        if not code:
-            return None
-        if self._by_code is None:
-            self._by_code = _load_ids_by_code(self, self.endpoint)
-        return self._by_code.get(str(code).casefold())
+        return self._create_and_cache_id(payload), True, {}
 
 
-class AccountsSink(ReLeasedRecordSink):
-    """Accounts sink — POST /accounts (create-only; skip existing Code / BANK)."""
+class AccountsSink(CodeKeyedSink):
+    """Accounts sink — POST /accounts (create-only; skip existing Code / BANK).
+
+    Re-Leased cannot create bank accounts via the API, so BANK records are skipped.
+    """
 
     name = "Accounts"
     endpoint = "/accounts"
     relation_fields = _TAX_TYPE_RELATION
-
-    def __init__(self, *args: Any, **kwargs: Any) -> None:
-        super().__init__(*args, **kwargs)
-        self._by_code: dict[str, str] | None = None
 
     def preprocess_record(self, record: dict, context: dict) -> dict:
         """Map SDK id → Id; drop TaxTypeCode; company is query-scoped."""
@@ -121,15 +74,7 @@ class AccountsSink(ReLeasedRecordSink):
         return payload
 
     def upsert_record(self, record: dict, context: dict) -> tuple[Any, bool, dict]:
-        """Skip BANK, snapshot Id, or existing Code; else POST with companyId query."""
-        if record.get("Type") == "BANK":
-            self.logger.info(
-                "Skipping BANK account Code=%s Name=%s (API rejects BANK create)",
-                record.get("Code"),
-                record.get("Name"),
-            )
-            return record.get("Code"), True, {"skipped": True}
-
+        """Skip snapshot Id, BANK, or existing Code; else POST with companyId query."""
         if record.get("Id"):
             self.logger.info(
                 "Skipping account already exported Id=%s Code=%s",
@@ -138,7 +83,15 @@ class AccountsSink(ReLeasedRecordSink):
             )
             return record["Id"], True, {"existing": True}
 
-        existing_id = self._id_for_code(record.get("Code"))
+        if record.get("Type") == "BANK":
+            self.logger.info(
+                "Skipping BANK account Code=%s Name=%s (cannot be created via the API)",
+                record.get("Code"),
+                record.get("Name"),
+            )
+            return None, True, {"skipped": True}
+
+        existing_id = self._existing_id_for_code(record.get("Code"))
         if existing_id:
             self.logger.info(
                 "Skipping account already in company Id=%s Code=%s",
@@ -154,23 +107,7 @@ class AccountsSink(ReLeasedRecordSink):
             "TaxTypeId": record["TaxTypeId"],
             "EnablePaymentsToAccount": record.get("EnablePaymentsToAccount", False),
         }
-        response = self.request_api(
-            "POST",
-            endpoint=self.endpoint,
-            params=self._company_params(),
-            request_data=payload,
-        )
-        record_id = response.json()["Data"]["Id"]
-        if self._by_code is not None and record.get("Code"):
-            self._by_code[str(record["Code"]).casefold()] = record_id
-        return record_id, True, {}
-
-    def _id_for_code(self, code: str | None) -> str | None:
-        if not code:
-            return None
-        if self._by_code is None:
-            self._by_code = _load_ids_by_code(self, self.endpoint)
-        return self._by_code.get(str(code).casefold())
+        return self._create_and_cache_id(payload), True, {}
 
 
 class ContactsSink(ReLeasedRecordSink):

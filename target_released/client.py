@@ -5,6 +5,7 @@ from __future__ import annotations
 import uuid
 from http import HTTPStatus
 from typing import TYPE_CHECKING, Any
+from urllib.parse import parse_qs, urlparse
 
 from hotglue_singer_sdk.exceptions import FatalAPIError, RetriableAPIError
 from hotglue_singer_sdk.target_sdk.auth import BearerTokenAuthenticator
@@ -184,3 +185,50 @@ class ReLeasedRecordSink(ReLeasedSink, HotglueSink):
         response = self.request_api(method, endpoint=self.endpoint, request_data=record)
         record_id = record["Id"] if method == "PUT" else response.json()["Data"]["Id"]
         return record_id, True, state_updates
+
+
+class CodeKeyedSink(ReLeasedRecordSink):
+    """Create-only sink for company-scoped endpoints keyed by a unique Code."""
+
+    def __init__(self, *args: Any, **kwargs: Any) -> None:
+        """Initialize with the company's Code to Id cache not yet loaded."""
+        super().__init__(*args, **kwargs)
+        self._existing_id_by_casefolded_code: dict[str, str] | None = None
+
+    def _fetch_existing_id_by_casefolded_code(self) -> dict[str, str]:
+        """Page GET endpoint for this Company into a casefolded Code to Id map."""
+        existing_id_by_casefolded_code: dict[str, str] = {}
+        params = self._company_params()
+
+        while True:
+            body = self.request_api("GET", endpoint=self.endpoint, params=params).json()
+            for row in body.get("Data") or []:
+                if row.get("Code") and row.get("Id"):
+                    existing_id_by_casefolded_code[str(row["Code"]).casefold()] = row["Id"]
+
+            next_url = (body.get("MetaData") or {}).get("NextPageUrl")
+            from_id = (parse_qs(urlparse(next_url or "").query).get("fromId") or [None])[0]
+            if not from_id:
+                return existing_id_by_casefolded_code
+            params = {**self._company_params(), "fromId": from_id}
+
+    def _existing_id_for_code(self, code: str | None) -> str | None:
+        """Return the Id of the company row with this Code, loading rows on first use."""
+        if not code:
+            return None
+        if self._existing_id_by_casefolded_code is None:
+            self._existing_id_by_casefolded_code = self._fetch_existing_id_by_casefolded_code()
+        return self._existing_id_by_casefolded_code.get(str(code).casefold())
+
+    def _create_and_cache_id(self, payload: dict) -> str:
+        """POST payload with companyId and remember the new Id under its Code."""
+        response = self.request_api(
+            "POST",
+            endpoint=self.endpoint,
+            params=self._company_params(),
+            request_data=payload,
+        )
+        record_id = response.json()["Data"]["Id"]
+        if self._existing_id_by_casefolded_code is not None and payload.get("Code"):
+            self._existing_id_by_casefolded_code[str(payload["Code"]).casefold()] = record_id
+        return record_id
