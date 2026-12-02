@@ -245,12 +245,8 @@ def test_invoices_upsert_create_only_skips_existing():
 
 
 def test_invoices_have_contact_relation_fields():
-    assert InvoicesSink.relation_fields == [
-        {"field": "ContactId", "objectName": "Contacts"}
-    ]
-    assert CreditNotesSink.relation_fields == [
-        {"field": "ContactId", "objectName": "Contacts"}
-    ]
+    assert InvoicesSink.relation_fields == [{"field": "ContactId", "objectName": "Contacts"}]
+    assert CreditNotesSink.relation_fields == [{"field": "ContactId", "objectName": "Contacts"}]
 
 
 def test_invoices_skip_zero_or_negative_total(caplog):

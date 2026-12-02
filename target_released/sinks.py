@@ -144,8 +144,7 @@ class TrackingOptionsSink(ReLeasedRecordSink):
         existing_id = self._option_id(category, name, parent)
         if existing_id:
             self.logger.info(
-                "Skipping tracking option already in company Id=%s "
-                "Category=%s Parent=%s Name=%s",
+                "Skipping tracking option already in company Id=%s Category=%s Parent=%s Name=%s",
                 existing_id,
                 category,
                 parent,
@@ -177,9 +176,7 @@ class TrackingOptionsSink(ReLeasedRecordSink):
         """Cache key distinguishing options by parent and leaf name."""
         return (str(parent or "").casefold(), str(name).casefold())
 
-    def _option_id(
-        self, category: str, name: str, parent: str | None = None
-    ) -> str | None:
+    def _option_id(self, category: str, name: str, parent: str | None = None) -> str | None:
         """Resolve an option Id by category, Parent, and Name.
 
         Args:
@@ -195,20 +192,16 @@ class TrackingOptionsSink(ReLeasedRecordSink):
         category_key = str(category).casefold()
         if category_key not in self._option_id_by_category:
             loaded_tracking_options: dict[tuple[str, str], str] = {}
-            for row in self._page_company_rows(
-                self.endpoint, extra_params={"category": category}
-            ):
+            for row in self._page_company_rows(self.endpoint, extra_params={"category": category}):
                 row_id = row.get("Id")
                 row_name = row.get("Name")
                 if not row_id or not row_name:
                     continue
-                loaded_tracking_options[
-                    self._option_cache_key(row.get("Parent"), row_name)
-                ] = row_id
+                loaded_tracking_options[self._option_cache_key(row.get("Parent"), row_name)] = (
+                    row_id
+                )
             self._option_id_by_category[category_key] = loaded_tracking_options
-        return self._option_id_by_category[category_key].get(
-            self._option_cache_key(parent, name)
-        )
+        return self._option_id_by_category[category_key].get(self._option_cache_key(parent, name))
 
 
 class TaxTypesSink(CodeKeyedSink):
