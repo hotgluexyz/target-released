@@ -36,14 +36,7 @@ def _format_released_errors(body: dict) -> list[str]:
 
 
 def format_released_api_error(response: requests.Response) -> str:
-    """Prefer Re-Leased Errors[].Code/Message over empty Detail JSON.
-
-    Args:
-        response: HTTP response from the Re-Leased API.
-
-    Returns:
-        Human-readable error string for FatalAPIError.
-    """
+    """Prefer Re-Leased Errors[].Code/Message over empty Detail JSON."""
     text = (response.text or "").strip()
     try:
         body = response.json()
@@ -110,11 +103,7 @@ class ReLeasedSink(HotglueBaseSink):
         return {"Idempotency-Key": str(uuid.uuid4())}
 
     def validate_response(self, response: requests.Response) -> None:
-        """Raise with Re-Leased Errors[].Message (e.g. overpayment) visible.
-
-        Args:
-            response: HTTP response to validate.
-        """
+        """Raise with Re-Leased Errors[].Message (e.g. overpayment) visible."""
         if (
             response.status_code == HTTPStatus.TOO_MANY_REQUESTS
             or response.status_code >= HTTPStatus.INTERNAL_SERVER_ERROR
@@ -145,14 +134,8 @@ class ReLeasedRecordSink(ReLeasedSink, HotglueSink):
         """Copy SDK id from id-snapshot lookup onto the ReLeased id field.
 
         TargetHotglue.get_record_id sets lowercase id from
-        {stream}_{flow}.snapshot.csv. ReLeased APIs use Id or GlobalIdentifier.
-
-        Args:
-            record: Sink record that may contain lowercase id.
-            id_key: Destination id field name (Id or GlobalIdentifier).
-
-        Returns:
-            Shallow copy with id mapped onto id_key when present.
+        {stream}_{flow}.snapshot.csv. ReLeased APIs use Id or
+        GlobalIdentifier.
         """
         payload = dict(record)
         sdk_id = payload.pop("id", None)
@@ -178,11 +161,7 @@ class ReLeasedRecordSink(ReLeasedSink, HotglueSink):
         return payload
 
     def _company_params(self) -> dict[str, str]:
-        """Query params for endpoints that take companyId.
-
-        Returns:
-            Dict with companyId from target config.
-        """
+        """Query params for endpoints that take companyId (TaxTypes, accounts)."""
         return {"companyId": self.config["company_id"]}
 
     def _page_company_rows(
@@ -240,3 +219,50 @@ class ReLeasedRecordSink(ReLeasedSink, HotglueSink):
         response = self.request_api(method, endpoint=self.endpoint, request_data=record)
         record_id = record["Id"] if method == "PUT" else response.json()["Data"]["Id"]
         return record_id, True, state_updates
+
+
+class CodeKeyedSink(ReLeasedRecordSink):
+    """Create-only sink for company-scoped endpoints keyed by a unique Code."""
+
+    def __init__(self, *args: Any, **kwargs: Any) -> None:
+        """Initialize with the company's Code to Id cache not yet loaded."""
+        super().__init__(*args, **kwargs)
+        self._existing_id_by_casefolded_code: dict[str, str] | None = None
+
+    def _fetch_existing_id_by_casefolded_code(self) -> dict[str, str]:
+        """Page GET endpoint for this Company into a casefolded Code to Id map."""
+        existing_id_by_casefolded_code: dict[str, str] = {}
+        params = self._company_params()
+
+        while True:
+            body = self.request_api("GET", endpoint=self.endpoint, params=params).json()
+            for row in body.get("Data") or []:
+                if row.get("Code") and row.get("Id"):
+                    existing_id_by_casefolded_code[str(row["Code"]).casefold()] = row["Id"]
+
+            next_url = (body.get("MetaData") or {}).get("NextPageUrl")
+            from_id = (parse_qs(urlparse(next_url or "").query).get("fromId") or [None])[0]
+            if not from_id:
+                return existing_id_by_casefolded_code
+            params = {**self._company_params(), "fromId": from_id}
+
+    def _existing_id_for_code(self, code: str | None) -> str | None:
+        """Return the Id of the company row with this Code, loading rows on first use."""
+        if not code:
+            return None
+        if self._existing_id_by_casefolded_code is None:
+            self._existing_id_by_casefolded_code = self._fetch_existing_id_by_casefolded_code()
+        return self._existing_id_by_casefolded_code.get(str(code).casefold())
+
+    def _create_and_cache_id(self, payload: dict) -> str:
+        """POST payload with companyId and remember the new Id under its Code."""
+        response = self.request_api(
+            "POST",
+            endpoint=self.endpoint,
+            params=self._company_params(),
+            request_data=payload,
+        )
+        record_id = response.json()["Data"]["Id"]
+        if self._existing_id_by_casefolded_code is not None and payload.get("Code"):
+            self._existing_id_by_casefolded_code[str(payload["Code"]).casefold()] = record_id
+        return record_id

@@ -5,11 +5,13 @@ from __future__ import annotations
 from hotglue_singer_sdk import typing as th
 from hotglue_singer_sdk.target_sdk.target import TargetHotglue
 from target_released.sinks import (
+    AccountsSink,
     ContactsSink,
     CreditNoteAllocationSink,
     CreditNotesSink,
     InvoicesSink,
     PaymentsSink,
+    TaxTypesSink,
     TrackingCategoriesSink,
     TrackingOptionsSink,
 )
@@ -22,6 +24,8 @@ class TargetReLeased(TargetHotglue):
     SINK_TYPES = [
         TrackingCategoriesSink,
         TrackingOptionsSink,
+        TaxTypesSink,
+        AccountsSink,
         ContactsSink,
         CreditNotesSink,
         InvoicesSink,
