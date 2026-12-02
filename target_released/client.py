@@ -161,7 +161,7 @@ class ReLeasedRecordSink(ReLeasedSink, HotglueSink):
         return payload
 
     def _company_params(self) -> dict[str, str]:
-        """Query params for endpoints that take companyId (TaxTypes, accounts)."""
+        """Query params for endpoints that take companyId (TaxTypes, accounts, tracking)."""
         return {"companyId": self.config["company_id"]}
 
     def _page_company_rows(
@@ -232,19 +232,10 @@ class CodeKeyedSink(ReLeasedRecordSink):
     def _fetch_existing_id_by_casefolded_code(self) -> dict[str, str]:
         """Page GET endpoint for this Company into a casefolded Code to Id map."""
         existing_id_by_casefolded_code: dict[str, str] = {}
-        params = self._company_params()
-
-        while True:
-            body = self.request_api("GET", endpoint=self.endpoint, params=params).json()
-            for row in body.get("Data") or []:
-                if row.get("Code") and row.get("Id"):
-                    existing_id_by_casefolded_code[str(row["Code"]).casefold()] = row["Id"]
-
-            next_url = (body.get("MetaData") or {}).get("NextPageUrl")
-            from_id = (parse_qs(urlparse(next_url or "").query).get("fromId") or [None])[0]
-            if not from_id:
-                return existing_id_by_casefolded_code
-            params = {**self._company_params(), "fromId": from_id}
+        for row in self._page_company_rows(self.endpoint):
+            if row.get("Code") and row.get("Id"):
+                existing_id_by_casefolded_code[str(row["Code"]).casefold()] = row["Id"]
+        return existing_id_by_casefolded_code
 
     def _existing_id_for_code(self, code: str | None) -> str | None:
         """Return the Id of the company row with this Code, loading rows on first use."""

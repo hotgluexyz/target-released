@@ -22,32 +22,15 @@ class TrackingCategoriesSink(ReLeasedRecordSink):
     endpoint = "/tracking-categories"
 
     def __init__(self, *args: Any, **kwargs: Any) -> None:
-        """Initialize sink and an unloaded category Name→Id cache."""
         super().__init__(*args, **kwargs)
         self._category_id_by_name: dict[str, str | None] | None = None
 
     def preprocess_record(self, record: dict, context: dict) -> dict:
-        """Map SDK id to Id; company is query-scoped.
-
-        Args:
-            record: Singer TrackingCategories record.
-            context: SDK batch/context dict (unused).
-
-        Returns:
-            Record with SDK id mapped to Id when present.
-        """
+        """Map SDK id → Id; company is query-scoped."""
         return self._apply_sdk_id(record)
 
     def upsert_record(self, record: dict, context: dict) -> tuple[Any, bool, dict]:
-        """Skip snapshot Id / existing Name; else POST with companyId query.
-
-        Args:
-            record: Preprocessed tracking category payload (Name required).
-            context: SDK batch/context dict (unused).
-
-        Returns:
-            Tuple of (record_id, success, state_updates).
-        """
+        """Skip snapshot Id / existing Name; else POST with companyId query."""
         if record.get("Id"):
             self.logger.info(
                 "Skipping tracking category already exported Id=%s Name=%s",
@@ -57,7 +40,15 @@ class TrackingCategoriesSink(ReLeasedRecordSink):
             return record["Id"], True, {"existing": True}
 
         name = record["Name"]
-        category_id_by_name = self._ensure_category_ids_by_name()
+        if self._category_id_by_name is None:
+            category_id_by_name: dict[str, str | None] = {}
+            for row in self._page_company_rows(self.endpoint):
+                row_name = row.get("Name")
+                if row_name:
+                    category_id_by_name[str(row_name).casefold()] = row.get("Id")
+            self._category_id_by_name = category_id_by_name
+        category_id_by_name = self._category_id_by_name
+
         name_key = str(name).casefold()
         if name_key in category_id_by_name:
             existing_id = category_id_by_name[name_key]
@@ -80,21 +71,6 @@ class TrackingCategoriesSink(ReLeasedRecordSink):
         category_id_by_name[name_key] = data.get("Id")
         return record_id, True, {}
 
-    def _ensure_category_ids_by_name(self) -> dict[str, str | None]:
-        """Load category Name→Id map for this company (lazy).
-
-        Returns:
-            Case-insensitive Name → Id map (Id may be None on legacy tracking).
-        """
-        if self._category_id_by_name is None:
-            category_id_by_name: dict[str, str | None] = {}
-            for row in self._page_company_rows(self.endpoint):
-                row_name = row.get("Name")
-                if row_name:
-                    category_id_by_name[str(row_name).casefold()] = row.get("Id")
-            self._category_id_by_name = category_id_by_name
-        return self._category_id_by_name
-
 
 class TrackingOptionsSink(ReLeasedRecordSink):
     """TrackingOptions sink — POST /tracking-options (create-if-missing)."""
@@ -103,33 +79,16 @@ class TrackingOptionsSink(ReLeasedRecordSink):
     endpoint = "/tracking-options"
 
     def __init__(self, *args: Any, **kwargs: Any) -> None:
-        """Initialize sink and an unloaded option Id-by-category cache."""
         super().__init__(*args, **kwargs)
         # category_casefold → (parent_casefold, name_casefold) → Id
         self._option_id_by_category: dict[str, dict[tuple[str, str], str]] | None = None
 
     def preprocess_record(self, record: dict, context: dict) -> dict:
-        """Map SDK id to Id; company is query-scoped.
-
-        Args:
-            record: Singer TrackingOptions record.
-            context: SDK batch/context dict (unused).
-
-        Returns:
-            Record with SDK id mapped to Id when present.
-        """
+        """Map SDK id → Id; company is query-scoped."""
         return self._apply_sdk_id(record)
 
     def upsert_record(self, record: dict, context: dict) -> tuple[Any, bool, dict]:
-        """Skip snapshot Id / existing Parent+Name; else POST with companyId query.
-
-        Args:
-            record: Preprocessed option payload (Category, Name; optional Parent).
-            context: SDK batch/context dict (unused).
-
-        Returns:
-            Tuple of (record_id, success, state_updates).
-        """
+        """Skip snapshot Id / existing Parent+Name; else POST with companyId query."""
         if record.get("Id"):
             self.logger.info(
                 "Skipping tracking option already exported Id=%s Name=%s",
@@ -168,28 +127,17 @@ class TrackingOptionsSink(ReLeasedRecordSink):
             option_ids_for_category = self._option_id_by_category.setdefault(
                 str(category).casefold(), {}
             )
-            option_ids_for_category[self._option_cache_key(parent, name)] = record_id
+            option_ids_for_category[(str(parent or "").casefold(), str(name).casefold())] = (
+                record_id
+            )
         return record_id, True, {}
 
-    @staticmethod
-    def _option_cache_key(parent: str | None, name: str) -> tuple[str, str]:
-        """Cache key distinguishing options by parent and leaf name."""
-        return (str(parent or "").casefold(), str(name).casefold())
-
     def _option_id(self, category: str, name: str, parent: str | None = None) -> str | None:
-        """Resolve an option Id by category, Parent, and Name.
-
-        Args:
-            category: Tracking category name.
-            name: Option Name to look up.
-            parent: Parent option Name, or None for a top-level option.
-
-        Returns:
-            Existing option Id, or None if not found.
-        """
+        """Resolve an option Id by category, Parent, and Name."""
         if self._option_id_by_category is None:
             self._option_id_by_category = {}
         category_key = str(category).casefold()
+        cache_key = (str(parent or "").casefold(), str(name).casefold())
         if category_key not in self._option_id_by_category:
             loaded_tracking_options: dict[tuple[str, str], str] = {}
             for row in self._page_company_rows(self.endpoint, extra_params={"category": category}):
@@ -197,11 +145,11 @@ class TrackingOptionsSink(ReLeasedRecordSink):
                 row_name = row.get("Name")
                 if not row_id or not row_name:
                     continue
-                loaded_tracking_options[self._option_cache_key(row.get("Parent"), row_name)] = (
-                    row_id
-                )
+                loaded_tracking_options[
+                    (str(row.get("Parent") or "").casefold(), str(row_name).casefold())
+                ] = row_id
             self._option_id_by_category[category_key] = loaded_tracking_options
-        return self._option_id_by_category[category_key].get(self._option_cache_key(parent, name))
+        return self._option_id_by_category[category_key].get(cache_key)
 
 
 class TaxTypesSink(CodeKeyedSink):
