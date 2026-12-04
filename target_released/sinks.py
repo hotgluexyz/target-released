@@ -22,6 +22,7 @@ class TrackingCategoriesSink(ReLeasedRecordSink):
     endpoint = "/tracking-categories"
 
     def __init__(self, *args: Any, **kwargs: Any) -> None:
+        """Initialize with the company category Name→Id cache not yet loaded."""
         super().__init__(*args, **kwargs)
         self._category_id_by_name: dict[str, str | None] | None = None
 
@@ -79,6 +80,7 @@ class TrackingOptionsSink(ReLeasedRecordSink):
     endpoint = "/tracking-options"
 
     def __init__(self, *args: Any, **kwargs: Any) -> None:
+        """Initialize with the company option Parent+Name→Id cache not yet loaded."""
         super().__init__(*args, **kwargs)
         # category_casefold → (parent_casefold, name_casefold) → Id
         self._option_id_by_category: dict[str, dict[tuple[str, str], str]] | None = None
