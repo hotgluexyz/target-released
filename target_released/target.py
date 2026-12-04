@@ -12,6 +12,8 @@ from target_released.sinks import (
     InvoicesSink,
     PaymentsSink,
     TaxTypesSink,
+    TrackingCategoriesSink,
+    TrackingOptionsSink,
 )
 
 
@@ -20,6 +22,8 @@ class TargetReLeased(TargetHotglue):
 
     name = "target-released"
     SINK_TYPES = [
+        TrackingCategoriesSink,
+        TrackingOptionsSink,
         TaxTypesSink,
         AccountsSink,
         ContactsSink,

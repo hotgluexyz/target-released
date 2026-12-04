@@ -15,6 +15,145 @@ _INVOICE_RELATION = [{"field": "InvoiceId", "objectName": "Invoices"}]
 _TAX_TYPE_RELATION = [{"field": "TaxTypeId", "objectName": "TaxTypes"}]
 
 
+class TrackingCategoriesSink(ReLeasedRecordSink):
+    """TrackingCategories sink — POST /tracking-categories (create-if-missing)."""
+
+    name = "TrackingCategories"
+    endpoint = "/tracking-categories"
+
+    def __init__(self, *args: Any, **kwargs: Any) -> None:
+        """Initialize with the company category Name→Id cache not yet loaded."""
+        super().__init__(*args, **kwargs)
+        self._category_id_by_name: dict[str, str | None] | None = None
+
+    def preprocess_record(self, record: dict, context: dict) -> dict:
+        """Map SDK id → Id; company is query-scoped."""
+        return self._apply_sdk_id(record)
+
+    def upsert_record(self, record: dict, context: dict) -> tuple[Any, bool, dict]:
+        """Skip snapshot Id / existing Name; else POST with companyId query."""
+        if record.get("Id"):
+            self.logger.info(
+                "Skipping tracking category already exported Id=%s Name=%s",
+                record.get("Id"),
+                record.get("Name"),
+            )
+            return record["Id"], True, {"existing": True}
+
+        name = record["Name"]
+        if self._category_id_by_name is None:
+            category_id_by_name: dict[str, str | None] = {}
+            for row in self._page_company_rows(self.endpoint):
+                row_name = row.get("Name")
+                if row_name:
+                    category_id_by_name[str(row_name).casefold()] = row.get("Id")
+            self._category_id_by_name = category_id_by_name
+        category_id_by_name = self._category_id_by_name
+
+        name_key = str(name).casefold()
+        if name_key in category_id_by_name:
+            existing_id = category_id_by_name[name_key]
+            self.logger.info(
+                "Skipping tracking category already in company Id=%s Name=%s",
+                existing_id,
+                name,
+            )
+            return existing_id or name, True, {"existing": True}
+
+        response = self.request_api(
+            "POST",
+            endpoint=self.endpoint,
+            params=self._company_params(),
+            request_data={"Name": name},
+        )
+
+        data = response.json()["Data"]
+        record_id = data.get("Id") or name
+        category_id_by_name[name_key] = data.get("Id")
+        return record_id, True, {}
+
+
+class TrackingOptionsSink(ReLeasedRecordSink):
+    """TrackingOptions sink — POST /tracking-options (create-if-missing)."""
+
+    name = "TrackingOptions"
+    endpoint = "/tracking-options"
+
+    def __init__(self, *args: Any, **kwargs: Any) -> None:
+        """Initialize with the company option Parent+Name→Id cache not yet loaded."""
+        super().__init__(*args, **kwargs)
+        # category_casefold → (parent_casefold, name_casefold) → Id
+        self._option_id_by_category: dict[str, dict[tuple[str, str], str]] | None = None
+
+    def preprocess_record(self, record: dict, context: dict) -> dict:
+        """Map SDK id → Id; company is query-scoped."""
+        return self._apply_sdk_id(record)
+
+    def upsert_record(self, record: dict, context: dict) -> tuple[Any, bool, dict]:
+        """Skip snapshot Id / existing Parent+Name; else POST with companyId query."""
+        if record.get("Id"):
+            self.logger.info(
+                "Skipping tracking option already exported Id=%s Name=%s",
+                record.get("Id"),
+                record.get("Name"),
+            )
+            return record["Id"], True, {"existing": True}
+
+        category = record["Category"]
+        name = record["Name"]
+        parent = record.get("Parent")
+        existing_id = self._option_id(category, name, parent)
+        if existing_id:
+            self.logger.info(
+                "Skipping tracking option already in company Id=%s Category=%s Parent=%s Name=%s",
+                existing_id,
+                category,
+                parent,
+                name,
+            )
+            return existing_id, True, {"existing": True}
+
+        payload: dict[str, Any] = {"Category": category, "Name": name}
+        if parent:
+            payload["Parent"] = parent
+
+        response = self.request_api(
+            "POST",
+            endpoint=self.endpoint,
+            params=self._company_params(),
+            request_data=payload,
+        )
+
+        record_id = response.json()["Data"]["Id"]
+        if self._option_id_by_category is not None:
+            option_ids_for_category = self._option_id_by_category.setdefault(
+                str(category).casefold(), {}
+            )
+            option_ids_for_category[(str(parent or "").casefold(), str(name).casefold())] = (
+                record_id
+            )
+        return record_id, True, {}
+
+    def _option_id(self, category: str, name: str, parent: str | None = None) -> str | None:
+        """Resolve an option Id by category, Parent, and Name."""
+        if self._option_id_by_category is None:
+            self._option_id_by_category = {}
+        category_key = str(category).casefold()
+        cache_key = (str(parent or "").casefold(), str(name).casefold())
+        if category_key not in self._option_id_by_category:
+            loaded_tracking_options: dict[tuple[str, str], str] = {}
+            for row in self._page_company_rows(self.endpoint, extra_params={"category": category}):
+                row_id = row.get("Id")
+                row_name = row.get("Name")
+                if not row_id or not row_name:
+                    continue
+                loaded_tracking_options[
+                    (str(row.get("Parent") or "").casefold(), str(row_name).casefold())
+                ] = row_id
+            self._option_id_by_category[category_key] = loaded_tracking_options
+        return self._option_id_by_category[category_key].get(cache_key)
+
+
 class TaxTypesSink(CodeKeyedSink):
     """TaxTypes sink — POST /TaxTypes (create-only; skip existing Code)."""
 
