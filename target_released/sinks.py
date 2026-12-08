@@ -12,6 +12,7 @@ from target_released.client import CodeKeyedSink, ReLeasedRecordSink
 # SDK relation_fields: ETL sets ContactId / InvoiceId / TaxTypeId to externalIds.
 _CONTACT_RELATION = [{"field": "ContactId", "objectName": "Contacts"}]
 _INVOICE_RELATION = [{"field": "InvoiceId", "objectName": "Invoices"}]
+_CREDIT_NOTE_RELATION = [{"field": "CreditNoteId", "objectName": "CreditNotes"}]
 _TAX_TYPE_RELATION = [{"field": "TaxTypeId", "objectName": "TaxTypes"}]
 
 
@@ -496,16 +497,45 @@ class PaymentsSink(ReLeasedRecordSink):
 
 
 class CreditNoteAllocationSink(ReLeasedRecordSink):
-    """CreditNoteAllocation sink — POST /credit-notes/{id}/allocations."""
+    """CreditNoteAllocation sink — POST /credit-notes/{id}/allocations.
+
+    One Singer record per application. ETL sends QBD TxnIDs as CreditNoteId /
+    InvoiceId; relation_fields resolve them to Re-Leased uuids. externalId is
+    {creditTxnId}:{invoiceTxnId} for create-only snapshots.
+    """
 
     name = "CreditNoteAllocation"
     endpoint = "/credit-notes/"
+    relation_fields = _CREDIT_NOTE_RELATION + _INVOICE_RELATION
+
+    def preprocess_record(self, record: dict, context: dict) -> dict:
+        """Map SDK id → Id for already-exported allocations."""
+        return self._apply_sdk_id(record)
 
     def upsert_record(self, record: dict, context: dict) -> tuple[Any, bool, dict]:
-        """POST allocations for a credit note."""
+        """Skip already-exported rows; POST one allocation."""
+        if record.get("Id"):
+            self.logger.info(
+                "Skipping credit note allocation already exported Id=%s "
+                "CreditNoteId=%s InvoiceId=%s",
+                record.get("Id"),
+                record.get("CreditNoteId"),
+                record.get("InvoiceId"),
+            )
+            return record["Id"], True, {"existing": True}
+
         credit_note_id = record["CreditNoteId"]
-        payload = {"Allocations": record["Allocations"]}
+        allocation = {
+            "InvoiceId": record["InvoiceId"],
+            "Amount": record["Amount"],
+        }
+        allocation_date = record.get("AllocationDate")
+        if allocation_date:
+            allocation["AllocationDate"] = allocation_date
+        payload = {"Allocations": [allocation]}
         endpoint = f"{self.endpoint}{credit_note_id}/allocations"
         response = self.request_api("POST", endpoint=endpoint, request_data=payload)
-        record_id = response.json().get("Data", {}).get("Id") or credit_note_id
-        return record_id, True, {}
+        body = response.json()
+        if isinstance(body.get("Data"), dict) and body["Data"].get("Id"):
+            return body["Data"]["Id"], True, {}
+        return body.get("Id") or credit_note_id, True, {}
