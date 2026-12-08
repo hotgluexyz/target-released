@@ -350,21 +350,49 @@ def test_credit_note_allocation_nested_endpoint():
 
     record = {
         "CreditNoteId": "cn-1",
-        "Allocations": [
-            {
-                "InvoiceId": "inv-1",
-                "Amount": 25.0,
-                "AllocationDate": "2026-01-02",
-            }
-        ],
+        "InvoiceId": "inv-1",
+        "Amount": 25.0,
+        "AllocationDate": "2026-01-02",
+        "externalId": "cn-txn:inv-txn",
     }
     record_id, success, _ = sink.upsert_record(record, {})
     assert (record_id, success) == ("alloc-1", True)
     request_api.assert_called_once_with(
         "POST",
         endpoint="/credit-notes/cn-1/allocations",
-        request_data={"Allocations": record["Allocations"]},
+        request_data={
+            "Allocations": [
+                {
+                    "InvoiceId": "inv-1",
+                    "Amount": 25.0,
+                    "AllocationDate": "2026-01-02",
+                }
+            ]
+        },
     )
+
+
+def test_credit_note_allocation_skips_existing():
+    request_api = MagicMock()
+    sink = _make_sink(CreditNoteAllocationSink, request_api=request_api)
+    record_id, success, state = sink.upsert_record(
+        {
+            "Id": "existing-alloc",
+            "CreditNoteId": "cn-1",
+            "InvoiceId": "inv-1",
+            "Amount": 10.0,
+        },
+        {},
+    )
+    assert (record_id, success, state) == ("existing-alloc", True, {"existing": True})
+    request_api.assert_not_called()
+
+
+def test_credit_note_allocation_relation_fields():
+    assert CreditNoteAllocationSink.relation_fields == [
+        {"field": "CreditNoteId", "objectName": "CreditNotes"},
+        {"field": "InvoiceId", "objectName": "Invoices"},
+    ]
 
 
 def test_tracking_categories_registered_before_invoices():
